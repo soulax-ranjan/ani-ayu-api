@@ -307,6 +307,12 @@ components:
         image:
           type: string
           format: uri
+          description: Web / desktop banner image
+        mobileImage:
+          type: string
+          format: uri
+          nullable: true
+          description: Mobile banner image (falls back to image when empty)
         ctaText:
           type: string
         ctaLink:

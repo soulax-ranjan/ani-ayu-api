@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fal } from '@fal-ai/client';
-import { runFfmpeg } from './ffmpeg.js';
+import { runFfmpeg, X264_LOW_MEMORY } from './ffmpeg.js';
 import { ENHANCE_PROMPT, GARMENT_LOCK, VIDEO_NEGATIVE } from './shots.js';
 
 export const isMock = () => process.env.REELS_MOCK === '1' || !process.env.FAL_KEY;
@@ -113,7 +113,7 @@ export async function animate(scenePng, motionPrompt, outMp4, log, mockVariant =
     await runFfmpeg([
       '-loop', '1', '-i', scenePng,
       '-vf', `scale=2160:3840,zoompan=${moves[mockVariant % moves.length]}:d=150:s=1080x1920:fps=30,format=yuv420p`,
-      '-t', '5', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', outMp4,
+      '-t', '5', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', ...X264_LOW_MEMORY, outMp4,
     ]);
     return outMp4;
   }

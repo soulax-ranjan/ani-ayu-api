@@ -4,9 +4,15 @@ import ffmpegStatic from 'ffmpeg-static';
 // Prefer a system ffmpeg if FFMPEG_PATH is set, otherwise the bundled binary.
 export const FFMPEG = process.env.FFMPEG_PATH || ffmpegStatic || 'ffmpeg';
 
+// The API server is small (1 GB RAM), so keep ffmpeg to one thread: each extra thread
+// holds its own frames in memory, and a 1080p reel with all threads ran the box out of RAM.
+const LOW_MEMORY = ['-filter_threads', '1', '-filter_complex_threads', '1'];
+// Encoder settings for libx264 outputs: one thread, short lookahead.
+export const X264_LOW_MEMORY = ['-threads', '1', '-x264-params', 'rc-lookahead=10'];
+
 export function runFfmpeg(args) {
   return new Promise((resolve, reject) => {
-    const p = spawn(FFMPEG, ['-hide_banner', '-y', ...args]);
+    const p = spawn(FFMPEG, ['-hide_banner', '-y', ...LOW_MEMORY, ...args]);
     let err = '';
     p.stderr.on('data', (d) => (err += d.toString()));
     p.on('error', reject);

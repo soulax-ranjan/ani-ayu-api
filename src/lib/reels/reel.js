@@ -1,6 +1,6 @@
 // Stitches the shot clips into one 1080x1920 Instagram reel of exactly REEL_SECONDS,
 // with crossfades, optional logo watermark and optional background music.
-import { runFfmpeg, probeDuration } from './ffmpeg.js';
+import { runFfmpeg, probeDuration, X264_LOW_MEMORY } from './ffmpeg.js';
 
 const POSITIONS = {
   // Instagram covers the bottom ~20% and the right-edge buttons, so default to top-right.
@@ -24,7 +24,8 @@ export async function assembleReel({ clips, out, logo, music, logoPosition = 'to
     const dur = await probeDuration(clips[i]);
     // Stretch slightly (slow-mo) if the AI clip is shorter than needed: 5s -> 5.33s is invisible.
     const stretch = dur < per ? per / dur : 1;
-    args.push('-i', clips[i]);
+    // One decoder thread per clip: all clips are open at once for the crossfades.
+    args.push('-threads', '1', '-i', clips[i]);
     filters.push(
       `[${i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,` +
         `setpts=${stretch.toFixed(4)}*(PTS-STARTPTS),trim=duration=${per.toFixed(3)},` +
@@ -69,6 +70,7 @@ export async function assembleReel({ clips, out, logo, music, logoPosition = 'to
     '-t', String(total),
     '-r', '30',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-profile:v', 'high',
+    ...X264_LOW_MEMORY,
     '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
     out,
   ]);

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { removeBackground, enhance, makeScene, animate, isMock } from './ai.js'
+import { removeBackground, enhance, makeScene, animate, kenBurns, aiClipCount, isMock } from './ai.js'
 import { assembleReel } from './reel.js'
 import { SHOTS, STYLES, DEFAULT_SHOTS } from './shots.js'
 import { jobFolder } from './store.js'
@@ -12,7 +12,8 @@ const TYPES = { '.png': 'image/png', '.mp4': 'video/mp4' }
 
 /**
  * job: { id, dir, files: { garment, logo?, music? }, options, update(fn) }
- * Steps: remove bg -> enhance -> N scene stills (parallel) -> N motion clips (parallel) -> assemble.
+ * Steps: remove bg -> enhance -> N scene stills (parallel) -> motion clips (AI for the first
+ * REELS_AI_CLIPS shots, free zoom/pan for the rest) -> assemble.
  * Work happens in the local temp dir `dir`; every output shown to the user is uploaded to S3 under reels/<id>/.
  */
 export async function runPipeline(job) {
@@ -54,9 +55,17 @@ export async function runPipeline(job) {
   job.update((j) => (j.outputs.scenes = shotIds.map((id, i) => ({ id, label: SHOTS[id].label, url: sceneUrls[i] }))))
 
   step('Animating shots (this is the slow part, ~1–3 min)', 50)
+  // The first aiClipCount() shots get a paid AI clip (in parallel, the work is on fal.ai);
+  // the rest get a free ffmpeg zoom/pan, one at a time so this small server isn't overloaded.
+  const clipFile = (id, i) => p(`04_clip_${i + 1}_${id}.mp4`)
+  const aiClips = isMock() ? 0 : aiClipCount()
   const clips = await Promise.all(
-    shotIds.map((id, i) => animate(scenes[i], SHOTS[id].motion, p(`04_clip_${i + 1}_${id}.mp4`), log, i))
+    shotIds.slice(0, aiClips).map((id, i) => animate(scenes[i], SHOTS[id].motion, clipFile(id, i), log, i))
   )
+  for (let i = clips.length; i < shotIds.length; i++) {
+    clips.push(await kenBurns(scenes[i], clipFile(shotIds[i], i), i))
+  }
+  log(`${aiClips ? Math.min(aiClips, shotIds.length) : 0} AI clip(s), ${shotIds.length - Math.min(aiClips, shotIds.length)} zoom/pan clip(s).`)
 
   step(`Editing the ${Number(process.env.REEL_SECONDS || 9)}s reel`, 85)
   await assembleReel({

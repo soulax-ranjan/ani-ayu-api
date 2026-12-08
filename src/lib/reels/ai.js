@@ -10,7 +10,8 @@ export const isMock = () => process.env.REELS_MOCK === '1' || !process.env.FAL_K
 
 const M = () => ({
   bg: process.env.MODEL_BG_REMOVE || 'fal-ai/bria/background/remove',
-  edit: process.env.MODEL_IMAGE_EDIT || 'fal-ai/nano-banana-pro/edit',
+  // Regular Nano Banana is ~$0.04/image vs ~$0.15 for nano-banana-pro.
+  edit: process.env.MODEL_IMAGE_EDIT || 'fal-ai/nano-banana/edit',
   video: process.env.MODEL_VIDEO || 'fal-ai/kling-video/v2.5-turbo/pro/image-to-video',
 });
 
@@ -64,8 +65,12 @@ export async function removeBackground(input, outPng, log) {
 }
 
 // ---------- 2. enhance / retouch ----------
+// AI enhance costs one image edit and adds little (the scene step redraws the garment anyway),
+// so by default a free ffmpeg retouch is used. Set REELS_AI_ENHANCE=1 to use the AI model.
+export const useAiEnhance = () => process.env.REELS_AI_ENHANCE === '1';
+
 export async function enhance(input, outPng, log) {
-  if (isMock()) {
+  if (isMock() || !useAiEnhance()) {
     await runFfmpeg(['-i', input, '-vf', 'eq=contrast=1.06:saturation=1.08,unsharp=5:5:0.8', outPng]);
     return outPng;
   }
@@ -102,21 +107,27 @@ export async function makeScene(garmentPng, scenePrompt, outPng, log, mockColor 
 }
 
 // ---------- 4. motion clip ----------
-export async function animate(scenePng, motionPrompt, outMp4, log, mockVariant = 0) {
-  if (isMock()) {
-    // Mock: subtle Ken-Burns move, 5s, 30fps.
-    const moves = [
-      "z='min(1+0.0006*on,1.09)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'",
-      "z='1.08':x='(iw-iw/zoom)*on/150':y='ih/2-(ih/zoom/2)'",
-      "z='max(1.09-0.0006*on,1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)+sin(on/18)*6'",
-    ];
-    await runFfmpeg([
-      '-loop', '1', '-i', scenePng,
-      '-vf', `scale=2160:3840,zoompan=${moves[mockVariant % moves.length]}:d=150:s=1080x1920:fps=30,format=yuv420p`,
-      '-t', '5', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', ...X264_LOW_MEMORY, outMp4,
-    ]);
-    return outMp4;
-  }
+// How many shots get a paid AI video clip (~$0.35 each); the rest get a free ffmpeg zoom/pan.
+// The first shots in the list are the ones animated with AI.
+export const aiClipCount = () => Math.max(0, Number(process.env.REELS_AI_CLIPS ?? 1) || 0);
+
+// Free motion: a subtle Ken-Burns zoom/pan over the still, 5s at 30fps, made with ffmpeg on this server.
+export async function kenBurns(scenePng, outMp4, variant = 0) {
+  const moves = [
+    "z='min(1+0.0006*on,1.09)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'",
+    "z='1.08':x='(iw-iw/zoom)*on/150':y='ih/2-(ih/zoom/2)'",
+    "z='max(1.09-0.0006*on,1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)+sin(on/18)*6'",
+  ];
+  await runFfmpeg([
+    '-loop', '1', '-i', scenePng,
+    '-vf', `scale=2160:3840,zoompan=${moves[variant % moves.length]}:d=150:s=1080x1920:fps=30,format=yuv420p`,
+    '-t', '5', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', ...X264_LOW_MEMORY, outMp4,
+  ]);
+  return outMp4;
+}
+
+export async function animate(scenePng, motionPrompt, outMp4, log, variant = 0) {
+  if (isMock()) return kenBurns(scenePng, outMp4, variant);
   const url = await uploadFile(scenePng);
   const d = await call(
     M().video,

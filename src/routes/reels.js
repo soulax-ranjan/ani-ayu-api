@@ -17,7 +17,7 @@ const MUSIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const AUDIO_EXT = /^\.(mp3|m4a|wav|aac|ogg)$/i
 const IMAGE_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/webp': '.webp' }
 const AUDIO_TYPES = { 'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/wave': '.wav', 'audio/ogg': '.ogg' }
-const MAX_RUNNING = Number(process.env.REELS_MAX_RUNNING || 2)
+const MAX_RUNNING = Number(process.env.REELS_MAX_RUNNING || 1)
 
 // Saved extension comes from this allow-list, never from the client's filename as-is.
 function fileExtension(field, mimetype, filename) {
@@ -83,7 +83,7 @@ export default async function reelRoutes(fastify) {
       return reply.status(400).send({ error: 'Bad Request', message: 'Request must be multipart/form-data' })
     }
     if (runningCount() >= MAX_RUNNING) {
-      return reply.status(429).send({ error: 'Too Many Requests', message: `${MAX_RUNNING} reels are already being made. Try again in a few minutes.` })
+      return reply.status(429).send({ error: 'Too Many Requests', message: MAX_RUNNING === 1 ? 'A reel is already being made. Try again in a few minutes.' : `${MAX_RUNNING} reels are already being made. Try again in a few minutes.` })
     }
 
     const id = crypto.randomUUID()

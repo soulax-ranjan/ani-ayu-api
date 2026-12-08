@@ -11,7 +11,7 @@ const POSITIONS = {
 };
 
 export async function assembleReel({ clips, out, logo, music, logoPosition = 'top-right', logoScale = 0.2 }) {
-  const total = Number(process.env.REEL_SECONDS || 15);
+  const total = Number(process.env.REEL_SECONDS || 9);
   const fade = Number(process.env.CROSSFADE_SECONDS || 0.5);
   const n = clips.length;
   // Each shot's on-screen length, so that n shots minus overlaps = total exactly.

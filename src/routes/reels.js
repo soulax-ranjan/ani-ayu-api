@@ -1,4 +1,4 @@
-// Instagram reel generator for the admin portal: one apparel photo -> 15s 1080x1920 reel
+// Instagram reel generator for the admin portal: one apparel photo -> 9s 1080x1920 reel
 // with AI tabletop / hanging shots, logo and music. Jobs run in the background (2–4 min);
 // the CMS polls GET /reels/jobs/:id. Every output is stored in S3 under reels/<id>/.
 import fs from 'node:fs'

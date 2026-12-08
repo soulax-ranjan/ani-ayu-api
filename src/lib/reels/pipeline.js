@@ -58,7 +58,7 @@ export async function runPipeline(job) {
     shotIds.map((id, i) => animate(scenes[i], SHOTS[id].motion, p(`04_clip_${i + 1}_${id}.mp4`), log, i))
   )
 
-  step('Editing the 15s reel', 85)
+  step(`Editing the ${Number(process.env.REEL_SECONDS || 9)}s reel`, 85)
   await assembleReel({
     clips,
     out: p('reel.mp4'),

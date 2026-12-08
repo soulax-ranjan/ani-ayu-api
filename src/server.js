@@ -16,6 +16,7 @@ import authRoutes from './routes/auth.js'
 import homepageRoutes from './routes/homepage.js'
 import bannersRoutes from './routes/banners.js'
 import uploadRoutes from './routes/upload.js'
+import reelRoutes from './routes/reels.js'
 
 // Load environment variables
 dotenv.config()
@@ -100,7 +101,8 @@ await fastify.register(swagger, {
       { name: 'Homepage', description: 'Homepage content endpoints' },
       { name: 'Upload', description: 'Image upload endpoints' },
       { name: 'Coupons', description: 'Coupon/promo code endpoints' },
-      { name: 'Payments', description: 'Payment processing endpoints' }
+      { name: 'Payments', description: 'Payment processing endpoints' },
+      { name: 'Reels', description: 'Admin: AI Instagram reel generator' }
     ]
   }
 })
@@ -166,6 +168,8 @@ console.log('🔄 Registering payment routes...')
 await fastify.register(import('./routes/payments.js'))
 console.log('🔄 Registering coupon routes...')
 await fastify.register(import('./routes/coupons.js'))
+console.log('🔄 Registering reel routes...')
+await fastify.register(reelRoutes)
 console.log('✅ All routes registered successfully!')
 
 // Global error handler

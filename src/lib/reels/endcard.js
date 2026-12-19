@@ -1,15 +1,19 @@
 // The "Shop now" end card: a short animated clip that closes the reel, in an editorial style.
 // The reel's last frame stays recognisable under a deep, warm fade; on it, one after another, fade
-// in and drift up: the logo in ivory, a fine gold line, the website in serif italic and an
+// in and drift up: the logo in white at the top, the website in serif italic, a fine gold line and an
 // underlined, letter-spaced "SHOP NOW". Layers are drawn with sharp (text as vector shapes via
 // opentype.js, so the bundled fonts are used exactly) and animated with ffmpeg. No AI, no cost.
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import opentype from 'opentype.js';
 import { runFfmpeg, X264_LOW_MEMORY } from './ffmpeg.js';
 
-const FONT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'assets', 'fonts');
+const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'assets');
+const FONT_DIR = path.join(ASSETS, 'fonts');
+// The brand logo shown in white at the top of every end card (a reel's own uploaded logo replaces it).
+const BRAND_LOGO = path.join(ASSETS, 'brand', 'logo.png');
 let fonts;
 const loadFonts = () =>
   (fonts ??= {
@@ -33,14 +37,19 @@ export const MAX_LABEL_CHARS = 20;
 const W = 1080;
 const H = 1920;
 const IVORY = '#f8f2ea';
+const WHITE = '#ffffff';
 const CX = W / 2;
-// Vertical layout (px of the 1080x1920 frame). Everything sits above y≈1540: Instagram covers the bottom ~20%.
-const LOGO_BOTTOM = 960;
+// Vertical layout (px of the 1080x1920 frame). Everything sits above y≈1540: Instagram covers the bottom ~20%,
+// and its "Reels" header the top ~150px, so the logo starts below that.
+const LOGO_TOP = 230;
+const LOGO_MAX_W = 600;
+const LOGO_MAX_H = 260;
+const SITE_BASELINE = 930;
 const LINE_Y = 1085;
-const SITE_BASELINE = 1205;
-const CTA_BASELINE = 1330;
+const CTA_BASELINE = 1215;
+const CTA_SIZE = 44;
 // When each element starts to appear (s into the card), how long it takes, and how far it drifts up (px).
-const REVEAL = { logo: 0.15, line: 0.45, site: 0.6, cta: 0.85 };
+const REVEAL = { logo: 0.15, site: 0.4, line: 0.6, cta: 0.85 };
 const FADE = 0.6;
 const DRIFT = 18;
 
@@ -80,10 +89,12 @@ export async function makeEndCard({ background, logo, website, label, seconds, o
   const gold = END_CARD_DEFAULTS.accent();
   const file = (name) => path.join(workDir, `endcard_${name}.png`);
 
-  // Background: the last frame, lightly blurred, under a fade that deepens towards the text.
+  // Background: the last frame, lightly blurred, under a fade that deepens towards the text. The top is
+  // dark too, so the white logo stays readable on light photos.
   const shade = svg(`<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="${tone}" stop-opacity="${background ? 0.15 : 1}"/>
-      <stop offset="0.35" stop-color="${tone}" stop-opacity="${background ? 0.55 : 1}"/>
+      <stop offset="0" stop-color="${tone}" stop-opacity="${background ? 0.7 : 1}"/>
+      <stop offset="0.22" stop-color="${tone}" stop-opacity="${background ? 0.55 : 1}"/>
+      <stop offset="0.35" stop-color="${tone}" stop-opacity="${background ? 0.58 : 1}"/>
       <stop offset="0.75" stop-color="${tone}" stop-opacity="${background ? 0.72 : 1}"/>
       <stop offset="1" stop-color="${tone}" stop-opacity="${background ? 0.85 : 1}"/></linearGradient></defs>
     <rect width="${W}" height="${H}" fill="url(#g)"/>`);
@@ -92,22 +103,22 @@ export async function makeEndCard({ background, logo, website, label, seconds, o
 
   // Foreground layers, one per element, so each can be revealed on its own.
   const layers = [];
-  if (logo) {
-    const lg = await solidLogo(logo, 640, 230, IVORY);
-    await blank().composite([{ input: lg.img, left: Math.round(CX - lg.width / 2), top: LOGO_BOTTOM - lg.height }]).png().toFile(file('logo'));
+  // Logo in white at the top: the reel's uploaded logo, or the bundled brand logo.
+  const topLogo = logo || (await fs.access(BRAND_LOGO).then(() => BRAND_LOGO, () => null));
+  if (topLogo) {
+    const lg = await solidLogo(topLogo, LOGO_MAX_W, LOGO_MAX_H, WHITE);
+    // Vertically centred in its box, so a wide wordmark and a tall monogram sit at the same height.
+    const top = LOGO_TOP + Math.round((LOGO_MAX_H - lg.height) / 2);
+    await blank().composite([{ input: lg.img, left: Math.round(CX - lg.width / 2), top }]).png().toFile(file('logo'));
     layers.push({ png: file('logo'), at: REVEAL.logo });
   }
-  // Without a logo, the website takes the logo's place, larger.
-  const site = logo
-    ? centredText(serifItalic, website, { baseline: SITE_BASELINE, size: 78, maxWidth: W - 200, fill: IVORY })
-    : centredText(serifItalic, website, { baseline: LOGO_BOTTOM - 30, size: 104, maxWidth: W - 160, fill: IVORY });
+  const site = centredText(serifItalic, website, { baseline: SITE_BASELINE, size: 104, maxWidth: W - 160, fill: IVORY });
+  await sharp(svg(site.svg)).png().toFile(file('site'));
+  layers.push({ png: file('site'), at: REVEAL.site });
   await sharp(svg(`<line x1="${CX - 70}" y1="${LINE_Y}" x2="${CX + 70}" y2="${LINE_Y}" stroke="${gold}" stroke-width="2"/>`)).png().toFile(file('line'));
   layers.push({ png: file('line'), at: REVEAL.line });
-  await sharp(svg(site.svg)).png().toFile(file('site'));
-  layers.push({ png: file('site'), at: logo ? REVEAL.site : REVEAL.logo });
-  const ctaBaseline = logo ? CTA_BASELINE : SITE_BASELINE;
-  const cta = centredText(sans, label.toUpperCase(), { baseline: ctaBaseline, size: 28, spacing: 0.45, maxWidth: W - 240, fill: IVORY });
-  await sharp(svg(`${cta.svg}<line x1="${CX - cta.width / 2}" y1="${ctaBaseline + 26}" x2="${CX + cta.width / 2}" y2="${ctaBaseline + 26}" stroke="${IVORY}" stroke-width="1.5" opacity="0.8"/>`))
+  const cta = centredText(sans, label.toUpperCase(), { baseline: CTA_BASELINE, size: CTA_SIZE, spacing: 0.35, maxWidth: W - 200, fill: IVORY });
+  await sharp(svg(`${cta.svg}<line x1="${CX - cta.width / 2}" y1="${CTA_BASELINE + 34}" x2="${CX + cta.width / 2}" y2="${CTA_BASELINE + 34}" stroke="${IVORY}" stroke-width="2" opacity="0.8"/>`))
     .png().toFile(file('cta'));
   layers.push({ png: file('cta'), at: REVEAL.cta });
 

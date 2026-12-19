@@ -5,6 +5,7 @@ import { assembleReel, reelSeconds } from './reel.js'
 import { MIN_IMAGES, MAX_IMAGES } from './shots.js'
 import { makeEndCard, END_CARD_DEFAULTS } from './endcard.js'
 import { jobFolder } from './store.js'
+import { ffmpegVersion } from './ffmpeg.js'
 import { uploadToS3 } from '../s3.js'
 import { IMMUTABLE_CACHE_CONTROL } from '../imageProcessing.js'
 
@@ -31,6 +32,7 @@ export async function runPipeline(job) {
   }
 
   log(isMock() ? 'Running in MOCK mode (no AI calls, no cost).' : 'Running with fal.ai models.')
+  log(`ffmpeg ${await ffmpegVersion()}`)
 
   step(`Preparing ${images.length} photos`, 10)
   const stillFiles = images.map((_, i) => `01_photo_${i + 1}.png`)
@@ -43,11 +45,31 @@ export async function runPipeline(job) {
   step('Animating photos (this is the slow part, ~1–3 min)', 30)
   // The first aiClipCount() photos get a paid AI clip (in parallel, the work is on fal.ai);
   // the rest get a free ffmpeg zoom/pan, one at a time so this small server isn't overloaded.
-  const clipFile = (i) => p(`02_clip_${i + 1}.mp4`)
+  const clipName = (i) => `02_clip_${i + 1}.mp4`
   const aiClips = isMock() ? 0 : Math.min(aiClipCount(), stills.length)
-  const clips = await Promise.all(stills.slice(0, aiClips).map((s, i) => animate(s, clipFile(i), log, i)))
+  // Paid AI clips go to S3 as soon as each one arrives, so a failure later in the edit doesn't lose them.
+  // A failed upload is logged, not fatal: the reel can still be made from the local copy.
+  const saveAiClip = async (i) => {
+    try {
+      const url = await publish(clipName(i))
+      job.update((j) => {
+        const saved = (j.outputs.aiClips || []).concat({ id: `clip_${i + 1}`, label: `AI clip ${i + 1}`, url })
+        j.outputs.aiClips = saved.sort((a, b) => a.id.localeCompare(b.id))
+      })
+      log(`Saved AI clip ${i + 1} to S3.`)
+    } catch (e) {
+      log(`Could not save AI clip ${i + 1} to S3: ${e.message}`)
+    }
+  }
+  const clips = await Promise.all(
+    stills.slice(0, aiClips).map(async (s, i) => {
+      const clip = await animate(s, p(clipName(i)), log, i)
+      await saveAiClip(i)
+      return clip
+    })
+  )
   for (let i = clips.length; i < stills.length; i++) {
-    clips.push(await kenBurns(stills[i], clipFile(i), i))
+    clips.push(await kenBurns(stills[i], p(clipName(i)), i))
   }
   log(`${aiClips} AI clip(s), ${stills.length - aiClips} zoom/pan clip(s).`)
 

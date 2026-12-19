@@ -182,14 +182,21 @@ export default async function reelRoutes(fastify) {
       .then(() => job.update((s) => (s.status = 'done')))
       .catch((e) => {
         console.error(`[reel ${id}]`, e)
-        job.update((s) => Object.assign(s, { status: 'error', error: e.message.split('\n')[0] }))
+        // The first line is shown as the error; the rest (e.g. ffmpeg's last output) goes in the job's
+        // technical log, so the reason can be read in the admin portal without the server logs.
+        const [summary, ...details] = String(e.message).split('\n')
+        const tail = details.map((l) => l.trim()).filter(Boolean).slice(-15)
+        job.update((s) => {
+          if (tail.length) s.log.push('Details:', ...tail)
+          Object.assign(s, { status: 'error', error: summary })
+        })
       })
       .finally(() => fsp.rm(dir, { recursive: true, force: true }).catch(() => {}))
 
     return reply.status(202).send({ id })
   })
 
-  // GET /reels/jobs/:id - { status, step, progress, outputs: { scenes[] (the fitted photos), reel }, log, error }
+  // GET /reels/jobs/:id - { status, step, progress, outputs: { scenes[] (the fitted photos), aiClips[] (saved as soon as made), endCard, reel }, log, error }
   fastify.get('/reels/jobs/:id', {
     onRequest: [requireAdmin],
     schema: {

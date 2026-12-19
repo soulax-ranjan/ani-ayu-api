@@ -131,6 +131,8 @@ export async function runPipeline(job) {
       })
     )
   }
+  // Which photos have an AI clip, before the rest are filled with zoom/pans (the edit gives these more time).
+  const isAi = clips.map(Boolean)
   for (let i = 0; i < stills.length; i++) {
     if (!clips[i]) clips[i] = await kenBurns(stills[i], p(clipName(i)), i)
   }
@@ -155,6 +157,7 @@ export async function runPipeline(job) {
   await assembleReel({
     endCard,
     clips,
+    isAi,
     out: p('reel.mp4'),
     logo: files.logo,
     music: files.music,

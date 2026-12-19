@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fal } from '@fal-ai/client';
 import { runFfmpeg, X264_LOW_MEMORY } from './ffmpeg.js';
-import { MOTION_PROMPT, VIDEO_NEGATIVE } from './shots.js';
+import { motionPrompt, videoNegative } from './shots.js';
 
 export const isMock = () => process.env.REELS_MOCK === '1' || !process.env.FAL_KEY;
 
@@ -89,10 +89,10 @@ export async function animate(stillPng, outMp4, log, variant = 0) {
   const d = await call(
     videoModel(),
     {
-      prompt: MOTION_PROMPT,
+      prompt: motionPrompt(),
       image_url: url,
       duration: '5',
-      negative_prompt: VIDEO_NEGATIVE,
+      negative_prompt: videoNegative(),
       cfg_scale: 0.5,
     },
     log

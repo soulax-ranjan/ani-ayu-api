@@ -45,6 +45,7 @@ export async function assembleReel({ clips, out, logo, music, logoPosition = 'to
     filters.push(
       `[${i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,` +
         `setpts=${stretch.toFixed(4)}*(PTS-STARTPTS),trim=duration=${per.toFixed(3)},` +
+        // Keep fps after the last setpts (see the end card below).
         `setpts=PTS-STARTPTS,fps=30,settb=AVTB,setsar=1,format=yuv420p[v${i}]`
     );
   }
@@ -52,7 +53,8 @@ export async function assembleReel({ clips, out, logo, music, logoPosition = 'to
   let segments = n;
   if (endCard) {
     args.push('-threads', '1', '-i', endCardClip);
-    filters.push(`[${n}:v]scale=1080:1920,fps=30,settb=AVTB,setsar=1,format=yuv420p,trim=duration=${endSecs.toFixed(3)},setpts=PTS-STARTPTS[v${n}]`);
+    // fps must come after setpts: from ffmpeg 7.0, setpts marks the frame rate unknown (1/0) and xfade then refuses the input.
+    filters.push(`[${n}:v]scale=1080:1920,trim=duration=${endSecs.toFixed(3)},setpts=PTS-STARTPTS,fps=30,settb=AVTB,setsar=1,format=yuv420p[v${n}]`);
     segments = n + 1;
   }
 

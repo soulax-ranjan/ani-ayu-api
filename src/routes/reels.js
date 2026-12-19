@@ -9,7 +9,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { runPipeline } from '../lib/reels/pipeline.js'
+import { runPipeline, savedInputs, NotReusable } from '../lib/reels/pipeline.js'
 import { MIN_IMAGES, MAX_IMAGES } from '../lib/reels/shots.js'
 import { isMock, aiClipCount, aiClipCostUsd } from '../lib/reels/ai.js'
 import { createJobState, saveJob, getJob, runningCount } from '../lib/reels/store.js'
@@ -94,65 +94,65 @@ export default async function reelRoutes(fastify) {
     }
   })
 
-  // POST /reels/jobs - multipart: images (2–5 files, repeated field, in play order), logo, music,
-  // track, logoPosition, logoScale, endCard ('true'/'false', default true), endCardWebsite,
-  // endCardLabel. Returns 202 { id }.
-  fastify.post('/reels/jobs', {
-    onRequest: [requireAdmin],
-    schema: {
-      tags: ['Reels'],
-      description: 'Start a reel job from 2–5 product photos',
-      consumes: ['multipart/form-data'],
-      security: [{ bearerAuth: [] }],
-    },
-  }, async (request, reply) => {
-    if (!request.isMultipart()) {
-      return reply.status(400).send({ error: 'Bad Request', message: 'Request must be multipart/form-data' })
-    }
-    if (runningCount() >= MAX_RUNNING) {
-      return reply.status(429).send({ error: 'Too Many Requests', message: MAX_RUNNING === 1 ? 'A reel is already being made. Try again in a few minutes.' : `${MAX_RUNNING} reels are already being made. Try again in a few minutes.` })
-    }
+  const busyMessage = () =>
+    MAX_RUNNING === 1 ? 'A reel is already being made. Try again in a few minutes.' : `${MAX_RUNNING} reels are already being made. Try again in a few minutes.`
 
-    const id = crypto.randomUUID()
-    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), `reel-${id.slice(0, 8)}-`))
+  // Saves the multipart files into `dir` and collects the text fields. Photos are taken only when
+  // `photos` is true (a retry reuses the saved ones).
+  async function readReelForm(request, dir, { photos }) {
     const files = { images: [] }
     const fields = {}
-
-    try {
-      for await (const part of request.parts()) {
-        if (part.type !== 'file') {
-          fields[part.fieldname] = part.value
-          continue
-        }
-        const field = part.fieldname
-        const ext = fileExtension(field, part.mimetype, part.filename)
-        if (!ext && ['images', 'logo', 'music'].includes(field)) {
-          part.file.resume()
-          throw new BadRequest(`Unsupported file for ${field}: ${part.mimetype}`)
-        }
-        if (field === 'images' && files.images.length >= MAX_IMAGES) {
-          part.file.resume()
-          throw new BadRequest(`Upload at most ${MAX_IMAGES} photos.`)
-        }
-        // images may repeat (kept in upload order); every other file field is taken once.
-        if (!ext || (field !== 'images' && files[field])) {
-          part.file.resume()
-          continue
-        }
-        const name = field === 'images' ? `00_images_${files.images.length + 1}${ext}` : `00_${field}${ext}`
-        const dest = path.join(dir, name)
-        await pipeline(part.file, fs.createWriteStream(dest))
-        if (part.file.truncated) throw new BadRequest(`${part.filename || field} is larger than the upload limit.`, 413)
-        if (field === 'images') files.images.push(dest)
-        else files[field] = dest
+    const fileFields = photos ? ['images', 'logo', 'music'] : ['logo', 'music']
+    for await (const part of request.parts()) {
+      if (part.type !== 'file') {
+        fields[part.fieldname] = part.value
+        continue
       }
-      if (files.images.length < MIN_IMAGES) throw new BadRequest(`Upload at least ${MIN_IMAGES} photos.`)
+      const field = part.fieldname
+      if (!fileFields.includes(field)) {
+        part.file.resume()
+        continue
+      }
+      const ext = fileExtension(field, part.mimetype, part.filename)
+      if (!ext) {
+        part.file.resume()
+        throw new BadRequest(`Unsupported file for ${field}: ${part.mimetype}`)
+      }
+      if (field === 'images' && files.images.length >= MAX_IMAGES) {
+        part.file.resume()
+        throw new BadRequest(`Upload at most ${MAX_IMAGES} photos.`)
+      }
+      // images may repeat (kept in upload order); every other file field is taken once.
+      if (field !== 'images' && files[field]) {
+        part.file.resume()
+        continue
+      }
+      const name = field === 'images' ? `00_images_${files.images.length + 1}${ext}` : `00_${field}${ext}`
+      const dest = path.join(dir, name)
+      await pipeline(part.file, fs.createWriteStream(dest))
+      if (part.file.truncated) throw new BadRequest(`${part.filename || field} is larger than the upload limit.`, 413)
+      if (field === 'images') files.images.push(dest)
+      else files[field] = dest
+    }
+    if (photos && files.images.length < MIN_IMAGES) throw new BadRequest(`Upload at least ${MIN_IMAGES} photos.`)
+    return { files, fields }
+  }
+
+  // Reads the form into a new temp dir. Returns { dir, files, fields }, or sends the error reply and returns null.
+  async function receiveForm(request, reply, id, { photos }) {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), `reel-${id.slice(0, 8)}-`))
+    try {
+      return { dir, ...(await readReelForm(request, dir, { photos })) }
     } catch (e) {
       await fsp.rm(dir, { recursive: true, force: true })
       const status = e.statusCode || (e.code === 'FST_REQ_FILE_TOO_LARGE' ? 413 : 400)
-      return reply.status(status).send({ error: status === 413 ? 'Payload Too Large' : 'Bad Request', message: e.message })
+      reply.status(status).send({ error: status === 413 ? 'Payload Too Large' : 'Bad Request', message: e.message })
+      return null
     }
+  }
 
+  // Starts the pipeline in the background; the CMS polls GET /reels/jobs/:id for progress.
+  function startJob({ id, dir, files, fields, reuse }) {
     let music = files.music
     const track = fields.track && path.basename(fields.track)
     if (!music && track && AUDIO_EXT.test(track) && fs.existsSync(path.join(MUSIC_DIR, track))) {
@@ -160,9 +160,11 @@ export default async function reelRoutes(fastify) {
     }
 
     const state = createJobState(id)
+    if (reuse) state.retryOf = reuse.sourceId
     const job = {
       id,
       dir,
+      reuse,
       files: { images: files.images, logo: files.logo, music },
       options: {
         logoPosition: fields.logoPosition,
@@ -192,11 +194,72 @@ export default async function reelRoutes(fastify) {
         })
       })
       .finally(() => fsp.rm(dir, { recursive: true, force: true }).catch(() => {}))
+  }
 
+  // POST /reels/jobs - multipart: images (2–5 files, repeated field, in play order), logo, music,
+  // track, logoPosition, logoScale, endCard ('true'/'false', default true), endCardWebsite,
+  // endCardLabel. Returns 202 { id }.
+  fastify.post('/reels/jobs', {
+    onRequest: [requireAdmin],
+    schema: {
+      tags: ['Reels'],
+      description: 'Start a reel job from 2–5 product photos',
+      consumes: ['multipart/form-data'],
+      security: [{ bearerAuth: [] }],
+    },
+  }, async (request, reply) => {
+    if (!request.isMultipart()) {
+      return reply.status(400).send({ error: 'Bad Request', message: 'Request must be multipart/form-data' })
+    }
+    if (runningCount() >= MAX_RUNNING) {
+      return reply.status(429).send({ error: 'Too Many Requests', message: busyMessage() })
+    }
+
+    const id = crypto.randomUUID()
+    const form = await receiveForm(request, reply, id, { photos: true })
+    if (!form) return reply
+    startJob({ id, ...form })
     return reply.status(202).send({ id })
   })
 
-  // GET /reels/jobs/:id - { status, step, progress, outputs: { scenes[] (the fitted photos), aiClips[] (saved as soon as made), endCard, reel }, log, error }
+  // POST /reels/jobs/:id/retry - makes an earlier reel again from its saved photos and AI clips, so
+  // no AI clip is paid for again (photos without a saved clip get the free zoom/pan). Multipart with
+  // the same settings as POST /reels/jobs (logo, music, track, logoPosition, logoScale, endCard,
+  // endCardWebsite, endCardLabel) but no images. Returns 202 { id } of the new job.
+  fastify.post('/reels/jobs/:id/retry', {
+    onRequest: [requireAdmin],
+    schema: {
+      tags: ['Reels'],
+      description: "Make a reel again from an earlier job's saved photos and AI clips (no AI cost)",
+      consumes: ['multipart/form-data'],
+      security: [{ bearerAuth: [] }],
+      params: { type: 'object', properties: { id: { type: 'string', pattern: '^[0-9a-f-]{36}$' } } },
+    },
+  }, async (request, reply) => {
+    if (!request.isMultipart()) {
+      return reply.status(400).send({ error: 'Bad Request', message: 'Request must be multipart/form-data' })
+    }
+    if (runningCount() >= MAX_RUNNING) {
+      return reply.status(429).send({ error: 'Too Many Requests', message: busyMessage() })
+    }
+    const source = await getJob(request.params.id)
+    if (!source) return reply.status(404).send({ error: 'Not Found', message: 'Reel job not found.' })
+    let reuse
+    try {
+      reuse = savedInputs(source)
+    } catch (e) {
+      if (!(e instanceof NotReusable)) throw e
+      return reply.status(409).send({ error: 'Conflict', message: e.message })
+    }
+
+    const id = crypto.randomUUID()
+    const form = await receiveForm(request, reply, id, { photos: false })
+    if (!form) return reply
+    startJob({ id, ...form, reuse })
+    return reply.status(202).send({ id })
+  })
+
+  // GET /reels/jobs/:id - { status, step, progress, retryOf?, outputs: { scenes[] (the fitted photos), aiClips[] (saved as soon as made), endCard, reel }, log, error }
   fastify.get('/reels/jobs/:id', {
     onRequest: [requireAdmin],
     schema: {

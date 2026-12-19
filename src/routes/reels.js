@@ -1,5 +1,5 @@
-// Instagram reel generator for the admin portal: one apparel photo -> 9s 1080x1920 reel
-// with AI tabletop / hanging shots, logo and music. Jobs run in the background (2–4 min);
+// Instagram reel generator for the admin portal: 2–5 product photos uploaded by the admin ->
+// 9s 1080x1920 reel with AI motion, logo and music. Jobs run in the background (1–3 min);
 // the CMS polls GET /reels/jobs/:id. Every output is stored in S3 under reels/<id>/.
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -9,8 +9,8 @@ import crypto from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { runPipeline } from '../lib/reels/pipeline.js'
-import { SHOTS, STYLES, DEFAULT_SHOTS } from '../lib/reels/shots.js'
-import { isMock } from '../lib/reels/ai.js'
+import { MIN_IMAGES, MAX_IMAGES } from '../lib/reels/shots.js'
+import { isMock, aiClipCount, aiClipCostUsd } from '../lib/reels/ai.js'
 import { createJobState, saveJob, getJob, runningCount } from '../lib/reels/store.js'
 
 const MUSIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'reel-music')
@@ -22,7 +22,7 @@ const MAX_RUNNING = Number(process.env.REELS_MAX_RUNNING || 1)
 // Saved extension comes from this allow-list, never from the client's filename as-is.
 function fileExtension(field, mimetype, filename) {
   const ext = path.extname(filename || '').toLowerCase()
-  if (field === 'garment' || field === 'logo') {
+  if (field === 'images' || field === 'logo') {
     return IMAGE_TYPES[mimetype] || ({ '.png': '.png', '.jpg': '.jpg', '.jpeg': '.jpg', '.webp': '.webp' })[ext] || null
   }
   if (field === 'music') return AUDIO_TYPES[mimetype] || (AUDIO_EXT.test(ext) ? ext : null)
@@ -57,24 +57,32 @@ export default async function reelRoutes(fastify) {
     }
   }
 
-  // GET /reels/config - shots, styles, music library and whether mock mode is on
+  // GET /reels/config - photo limits, how many photos get AI motion, music library, mock mode
   fastify.get('/reels/config', {
     onRequest: [requireAdmin],
     schema: { tags: ['Reels'], description: 'Options for the reel generator', security: [{ bearerAuth: [] }] },
-  }, async () => ({
-    mock: isMock(),
-    shots: Object.entries(SHOTS).map(([id, s]) => ({ id, label: s.label, default: DEFAULT_SHOTS.includes(id) })),
-    styles: Object.entries(STYLES).map(([id, s]) => ({ id, label: s.label })),
-    tracks: listTracks(),
-  }))
+  }, async () => {
+    const mock = isMock()
+    const aiClips = mock ? 0 : aiClipCount()
+    return {
+      mock,
+      minImages: MIN_IMAGES,
+      maxImages: MAX_IMAGES,
+      aiClips,
+      // Most a reel can cost: every AI clip used. Fewer photos than aiClips costs less.
+      maxCostUsd: Math.round(Math.min(aiClips, MAX_IMAGES) * aiClipCostUsd() * 100) / 100,
+      aiClipCostUsd: mock ? 0 : aiClipCostUsd(),
+      tracks: listTracks(),
+    }
+  })
 
-  // POST /reels/jobs - multipart: garment (required), logo, music, track, shots (JSON array), style,
-  // removeBg, logoPosition, logoScale. Returns 202 { id }.
+  // POST /reels/jobs - multipart: images (2–5 files, repeated field, in play order), logo, music,
+  // track, logoPosition, logoScale. Returns 202 { id }.
   fastify.post('/reels/jobs', {
     onRequest: [requireAdmin],
     schema: {
       tags: ['Reels'],
-      description: 'Start a reel job from an apparel photo',
+      description: 'Start a reel job from 2–5 product photos',
       consumes: ['multipart/form-data'],
       security: [{ bearerAuth: [] }],
     },
@@ -88,7 +96,7 @@ export default async function reelRoutes(fastify) {
 
     const id = crypto.randomUUID()
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), `reel-${id.slice(0, 8)}-`))
-    const files = {}
+    const files = { images: [] }
     const fields = {}
 
     try {
@@ -97,20 +105,29 @@ export default async function reelRoutes(fastify) {
           fields[part.fieldname] = part.value
           continue
         }
-        const ext = fileExtension(part.fieldname, part.mimetype, part.filename)
-        if (!ext || files[part.fieldname]) {
+        const field = part.fieldname
+        const ext = fileExtension(field, part.mimetype, part.filename)
+        if (!ext && ['images', 'logo', 'music'].includes(field)) {
           part.file.resume()
-          if (!ext && ['garment', 'logo', 'music'].includes(part.fieldname)) {
-            throw new BadRequest(`Unsupported file for ${part.fieldname}: ${part.mimetype}`)
-          }
+          throw new BadRequest(`Unsupported file for ${field}: ${part.mimetype}`)
+        }
+        if (field === 'images' && files.images.length >= MAX_IMAGES) {
+          part.file.resume()
+          throw new BadRequest(`Upload at most ${MAX_IMAGES} photos.`)
+        }
+        // images may repeat (kept in upload order); every other file field is taken once.
+        if (!ext || (field !== 'images' && files[field])) {
+          part.file.resume()
           continue
         }
-        const dest = path.join(dir, `00_${part.fieldname}${ext}`)
+        const name = field === 'images' ? `00_images_${files.images.length + 1}${ext}` : `00_${field}${ext}`
+        const dest = path.join(dir, name)
         await pipeline(part.file, fs.createWriteStream(dest))
-        if (part.file.truncated) throw new BadRequest(`${part.fieldname} is larger than the upload limit.`, 413)
-        files[part.fieldname] = dest
+        if (part.file.truncated) throw new BadRequest(`${part.filename || field} is larger than the upload limit.`, 413)
+        if (field === 'images') files.images.push(dest)
+        else files[field] = dest
       }
-      if (!files.garment) throw new BadRequest('Upload an apparel image.')
+      if (files.images.length < MIN_IMAGES) throw new BadRequest(`Upload at least ${MIN_IMAGES} photos.`)
     } catch (e) {
       await fsp.rm(dir, { recursive: true, force: true })
       const status = e.statusCode || (e.code === 'FST_REQ_FILE_TOO_LARGE' ? 413 : 400)
@@ -123,21 +140,12 @@ export default async function reelRoutes(fastify) {
       music = path.join(MUSIC_DIR, track)
     }
 
-    let shots = []
-    try {
-      const parsed = JSON.parse(fields.shots || '[]')
-      if (Array.isArray(parsed)) shots = parsed.filter((s) => typeof s === 'string')
-    } catch {}
-
     const state = createJobState(id)
     const job = {
       id,
       dir,
-      files: { garment: files.garment, logo: files.logo, music },
+      files: { images: files.images, logo: files.logo, music },
       options: {
-        shots,
-        style: fields.style,
-        removeBg: fields.removeBg !== 'false',
         logoPosition: fields.logoPosition,
         logoScale: fields.logoScale,
       },
@@ -159,7 +167,7 @@ export default async function reelRoutes(fastify) {
     return reply.status(202).send({ id })
   })
 
-  // GET /reels/jobs/:id - { status, step, progress, outputs: { cutout, enhanced, scenes[], reel }, log, error }
+  // GET /reels/jobs/:id - { status, step, progress, outputs: { scenes[] (the fitted photos), reel }, log, error }
   fastify.get('/reels/jobs/:id', {
     onRequest: [requireAdmin],
     schema: {

@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fitToReel, animate, kenBurns, aiClipCount, isMock } from './ai.js'
-import { assembleReel } from './reel.js'
+import { assembleReel, reelSeconds } from './reel.js'
 import { MIN_IMAGES, MAX_IMAGES } from './shots.js'
+import { makeEndCard, END_CARD_DEFAULTS } from './endcard.js'
 import { jobFolder } from './store.js'
 import { uploadToS3 } from '../s3.js'
 import { IMMUTABLE_CACHE_CONTROL } from '../imageProcessing.js'
@@ -50,8 +51,24 @@ export async function runPipeline(job) {
   }
   log(`${aiClips} AI clip(s), ${stills.length - aiClips} zoom/pan clip(s).`)
 
-  step(`Editing the ${Number(process.env.REEL_SECONDS || 9)}s reel`, 85)
+  step(`Editing the ${reelSeconds()}s reel`, 85)
+  // The end card is drawn over the reel's last frame, so assembleReel builds it once it knows that frame.
+  const endCard = options.endCard && {
+    seconds: END_CARD_DEFAULTS.seconds(),
+    make: (lastFrame) =>
+      makeEndCard({
+        background: lastFrame,
+        logo: files.logo,
+        website: options.endCardWebsite,
+        label: options.endCardLabel,
+        seconds: END_CARD_DEFAULTS.seconds(),
+        outMp4: p('03_end_card.mp4'),
+        outPng: p('03_end_card.png'),
+        workDir: dir,
+      }),
+  }
   await assembleReel({
+    endCard,
     clips,
     out: p('reel.mp4'),
     logo: files.logo,
@@ -59,6 +76,10 @@ export async function runPipeline(job) {
     logoPosition: options.logoPosition,
     logoScale: Math.min(0.4, Math.max(0.08, Number(options.logoScale) || 0.2)),
   })
+  if (endCard) {
+    const url = await publish('03_end_card.png')
+    job.update((j) => (j.outputs.endCard = url))
+  }
   const reelUrl = await publish('reel.mp4')
   job.update((j) => (j.outputs.reel = reelUrl))
   step('Done', 100)

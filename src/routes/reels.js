@@ -1,5 +1,6 @@
 // Instagram reel generator for the admin portal: 2–5 product photos uploaded by the admin ->
-// 9s 1080x1920 reel with AI motion, logo and music. Jobs run in the background (1–3 min);
+// 11s (REEL_SECONDS) 1080x1920 reel with AI motion, logo, music and an optional "Shop now" end card.
+// Jobs run in the background (1–3 min);
 // the CMS polls GET /reels/jobs/:id. Every output is stored in S3 under reels/<id>/.
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -12,6 +13,8 @@ import { runPipeline } from '../lib/reels/pipeline.js'
 import { MIN_IMAGES, MAX_IMAGES } from '../lib/reels/shots.js'
 import { isMock, aiClipCount, aiClipCostUsd } from '../lib/reels/ai.js'
 import { createJobState, saveJob, getJob, runningCount } from '../lib/reels/store.js'
+import { reelSeconds } from '../lib/reels/reel.js'
+import { END_CARD_DEFAULTS, MAX_WEBSITE_CHARS, MAX_LABEL_CHARS } from '../lib/reels/endcard.js'
 
 const MUSIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'reel-music')
 const AUDIO_EXT = /^\.(mp3|m4a|wav|aac|ogg)$/i
@@ -37,6 +40,12 @@ const listTracks = () => {
   }
 }
 
+// One line of plain text for the end card: no control characters, trimmed, capped.
+const cleanText = (v, max, fallback) => {
+  const t = String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+  return t || fallback
+}
+
 class BadRequest extends Error {
   constructor(message, statusCode = 400) {
     super(message)
@@ -57,7 +66,8 @@ export default async function reelRoutes(fastify) {
     }
   }
 
-  // GET /reels/config - photo limits, how many photos get AI motion, music library, mock mode
+  // GET /reels/config - photo limits, reel length, how many photos get AI motion, end card defaults,
+  // music library, mock mode
   fastify.get('/reels/config', {
     onRequest: [requireAdmin],
     schema: { tags: ['Reels'], description: 'Options for the reel generator', security: [{ bearerAuth: [] }] },
@@ -72,12 +82,21 @@ export default async function reelRoutes(fastify) {
       // Most a reel can cost: every AI clip used. Fewer photos than aiClips costs less.
       maxCostUsd: Math.round(Math.min(aiClips, MAX_IMAGES) * aiClipCostUsd() * 100) / 100,
       aiClipCostUsd: mock ? 0 : aiClipCostUsd(),
+      reelSeconds: reelSeconds(),
+      endCard: {
+        website: END_CARD_DEFAULTS.website(),
+        label: END_CARD_DEFAULTS.label,
+        seconds: END_CARD_DEFAULTS.seconds(),
+        maxWebsiteChars: MAX_WEBSITE_CHARS,
+        maxLabelChars: MAX_LABEL_CHARS,
+      },
       tracks: listTracks(),
     }
   })
 
   // POST /reels/jobs - multipart: images (2–5 files, repeated field, in play order), logo, music,
-  // track, logoPosition, logoScale. Returns 202 { id }.
+  // track, logoPosition, logoScale, endCard ('true'/'false', default true), endCardWebsite,
+  // endCardLabel. Returns 202 { id }.
   fastify.post('/reels/jobs', {
     onRequest: [requireAdmin],
     schema: {
@@ -147,6 +166,9 @@ export default async function reelRoutes(fastify) {
       files: { images: files.images, logo: files.logo, music },
       options: {
         logoPosition: fields.logoPosition,
+        endCard: fields.endCard !== 'false',
+        endCardWebsite: cleanText(fields.endCardWebsite, MAX_WEBSITE_CHARS, END_CARD_DEFAULTS.website()),
+        endCardLabel: cleanText(fields.endCardLabel, MAX_LABEL_CHARS, END_CARD_DEFAULTS.label),
         logoScale: fields.logoScale,
       },
       update(fn) {

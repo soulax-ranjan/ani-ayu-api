@@ -1,4 +1,4 @@
-// Stitches the shot clips into one 1080x1920 Instagram reel of exactly REEL_SECONDS,
+// Stitches the shot clips into one 1080x1920 Instagram reel of exactly reelSeconds(),
 // with crossfades, optional logo watermark and optional background music.
 import { runFfmpeg, probeDuration, X264_LOW_MEMORY } from './ffmpeg.js';
 
@@ -10,18 +10,34 @@ const POSITIONS = {
   center: '(W-w)/2:(H-h)/2',
 };
 
-export async function assembleReel({ clips, out, logo, music, logoPosition = 'top-right', logoScale = 0.2 }) {
-  const total = Number(process.env.REEL_SECONDS || 9);
+// Length of every reel in seconds. Set REEL_SECONDS to change it.
+export const reelSeconds = () => Number(process.env.REEL_SECONDS) || 11;
+
+// endCard: optional { make(lastFramePng) -> mp4 path, seconds }, a clip shown as the last segment
+// (the "Shop now" card). make() gets the last frame the viewer sees of the final clip, so the card
+// can be built on top of it. The reel stays reelSeconds() long; with an end card the clips are shorter.
+export async function assembleReel({ clips, out, logo, music, logoPosition = 'top-right', logoScale = 0.2, endCard }) {
+  const total = reelSeconds();
   const fade = Number(process.env.CROSSFADE_SECONDS || 0.5);
   const n = clips.length;
-  // Each shot's on-screen length, so that n shots minus overlaps = total exactly.
-  const per = (total + (n - 1) * fade) / n;
+  const endSecs = endCard ? endCard.seconds : 0;
+  // Each shot's on-screen length, so that all segments minus their crossfade overlaps = total exactly.
+  const per = endCard ? (total - endSecs + n * fade) / n : (total + (n - 1) * fade) / n;
 
   const args = [];
   const filters = [];
+  let endCardClip;
 
   for (let i = 0; i < n; i++) {
     const dur = await probeDuration(clips[i]);
+    if (endCard && i === n - 1) {
+      // The frame on screen when this clip is cut: `per` seconds in, or its end if it is stretched.
+      const at = Math.max(0, Math.min(per, dur) - 0.05);
+      const lastFrame = out.replace(/\.mp4$/, '') + '_last_frame.png';
+      await runFfmpeg(['-ss', at.toFixed(3), '-i', clips[i], '-frames:v', '1',
+        '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920', lastFrame]);
+      endCardClip = await endCard.make(lastFrame);
+    }
     // Stretch slightly (slow-mo) if the AI clip is shorter than needed: 5s -> 5.33s is invisible.
     const stretch = dur < per ? per / dur : 1;
     // One decoder thread per clip: all clips are open at once for the crossfades.
@@ -33,22 +49,32 @@ export async function assembleReel({ clips, out, logo, music, logoPosition = 'to
     );
   }
 
+  let segments = n;
+  if (endCard) {
+    args.push('-threads', '1', '-i', endCardClip);
+    filters.push(`[${n}:v]scale=1080:1920,fps=30,settb=AVTB,setsar=1,format=yuv420p,trim=duration=${endSecs.toFixed(3)},setpts=PTS-STARTPTS[v${n}]`);
+    segments = n + 1;
+  }
+
   let last = 'v0';
-  for (let i = 1; i < n; i++) {
+  for (let i = 1; i < segments; i++) {
     const offset = (i * (per - fade)).toFixed(3);
     filters.push(`[${last}][v${i}]xfade=transition=fade:duration=${fade}:offset=${offset}[x${i}]`);
     last = `x${i}`;
   }
-  // Gentle fade in from black / out to black.
-  filters.push(`[${last}]fade=t=in:st=0:d=0.3,fade=t=out:st=${(total - 0.6).toFixed(2)}:d=0.6[base]`);
+  // When the end card starts fading in; the corner logo is hidden from then on (the card has its own).
+  const endStart = n * (per - fade);
+  // Gentle fade in from black / out to black. An end card holds to the end instead of fading out.
+  filters.push(`[${last}]fade=t=in:st=0:d=0.3${endCard ? '' : `,fade=t=out:st=${(total - 0.6).toFixed(2)}:d=0.6`}[base]`);
   last = 'base';
 
-  let idx = n;
+  let idx = segments;
   if (logo) {
     args.push('-i', logo);
     const w = Math.round(1080 * logoScale);
     filters.push(`[${idx}:v]scale=${w}:-1,format=rgba,colorchannelmixer=aa=0.9[lg]`);
-    filters.push(`[${last}][lg]overlay=${POSITIONS[logoPosition] || POSITIONS['top-right']}:format=auto[vl]`);
+    const enable = endCard ? `:enable='lt(t,${endStart.toFixed(3)})'` : '';
+    filters.push(`[${last}][lg]overlay=${POSITIONS[logoPosition] || POSITIONS['top-right']}:format=auto${enable}[vl]`);
     last = 'vl';
     idx++;
   }

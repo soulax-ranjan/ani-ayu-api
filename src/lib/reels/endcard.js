@@ -116,11 +116,11 @@ export async function makeEndCard({ background, logo, website, label, seconds, o
 
   // The clip: each layer fades in and eases up into place, one after another.
   const secs = seconds.toFixed(3);
-  const inputs = ['-framerate', '30', '-loop', '1', '-t', secs, '-i', file('base')];
+  const inputs = ['-threads', '1', '-framerate', '30', '-loop', '1', '-t', secs, '-i', file('base')];
   const filters = [];
   let last = '0:v';
   layers.forEach((l, i) => {
-    inputs.push('-framerate', '30', '-loop', '1', '-t', secs, '-i', l.png);
+    inputs.push('-threads', '1', '-framerate', '30', '-loop', '1', '-t', secs, '-i', l.png);
     const k = i + 1;
     filters.push(`[${k}:v]format=rgba,fade=t=in:st=${l.at}:d=${FADE}:alpha=1[l${k}]`);
     // Ease-out drift: DRIFT px below its place at the start of the reveal, in place FADE+0.2 s later.
